@@ -1,5 +1,6 @@
 from collections import defaultdict
 
+from ezdxf.enums import TextEntityAlignment
 from ezdxf.math import Vec2
 from typing import List, Dict
 
@@ -443,22 +444,79 @@ class RouteEngine:
             )
 
             # --- 2. 添加文字标注 (保持不变) ---
-            total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
+            # --- 修改后：调用单独的标注函数 ---
+            self._add_annotation(path, points)
 
-            # 找合适的标注位置
-            if len(points) >= 2:
-                # 尽量标在最长的那一段，或者第一段
-                # 这里简单取第一段的中间
-                mid_point = points[0].lerp(points[1], 0.5)
-            else:
-                mid_point = points[0]
+    def _add_annotation(self, path, points: List[Vec2]):
+        """
+        绘制引线标注 (斜线切断样式)：
+        1. 短斜线 (Tick): 穿过连线中点，形成切痕。
+        2. 引出线 (Leader): 从中点引出到右上方。
+        3. 托盘线 (Shelf): 水平托住文字。
+        """
+        if not points or len(points) < 2:
+            return
 
-            self.msp.add_text(
-                f"{path.line_type_name}: {total_len:.0f}mm",
-                dxfattribs={
-                    'height': 2,
-                    'color': path.color,
-                    'style': 'DimStyle',
-                    'width': 0.75
-                }
-            ).set_placement((mid_point.x + 2, mid_point.y + 2))  # 稍微偏移一点
+        # 1. 计算文字内容
+        total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
+        text_content = f"{path.line_type_name}: {total_len:.0f}mm"
+
+        # 2. 确定锚点 (P_anchor): 连线第一段的中点
+        p_anchor = points[0].lerp(points[1], 0.5)
+
+        # 3. 定义几何参数 (单位: mm)
+        tick_size = 0.75  # 短斜线的一半长度 (总长约 3mm)
+        leader_len = 3  # 引出线长度
+        text_height = 2.0
+        # 估算横线长度 (文字宽 + 少量余量)
+        text_width_approx = len(text_content) * text_height * 0.8
+        shelf_len = text_width_approx + 2
+
+        # 4. 计算关键坐标点
+
+        # A. 短斜线 (Tick): 从左上到右下，穿过锚点
+        # 修改：将 Y 方向改为负，向量指向右下 (1.5, -1.5)
+        tick_vec = Vec2(tick_size, -tick_size)
+        # 起点 = 锚点 - 向量 = 锚点 - (正, 负) = 锚点 + (负, 正) -> 左上
+        p_tick_start = p_anchor - tick_vec
+        # 终点 = 锚点 + 向量 = 锚点 + (正, 负) -> 右下
+        p_tick_end = p_anchor + tick_vec
+
+        # B. 引出线 (Leader): 从锚点直接引出到右上方
+        # 向量 (6, 6)
+        leader_vec = Vec2(leader_len, leader_len)
+        p_elbow = p_anchor + leader_vec  # 拐点
+
+        # C. 托盘线 (Shelf): 水平向右
+        p_shelf_end = p_elbow + Vec2(shelf_len, 0)
+
+        # 5. 绘制图形
+
+        # 第一步：画短斜线 (Tick) -> 也就是你说的“构成一个叉”的那一笔
+        self.msp.add_lwpolyline(
+            [p_tick_start, p_tick_end],
+            dxfattribs={'color': path.color}
+        )
+
+        # 第二步：画引出线和托盘线 (连在一起) -> 从中心引出
+        self.msp.add_lwpolyline(
+            [p_anchor, p_elbow, p_shelf_end],
+            dxfattribs={'color': path.color}
+        )
+
+        # 6. 绘制文字
+        # 文字放在托盘线上方
+        text_pos = p_elbow + Vec2(0, 0.5)  # 稍微向上偏移 0.5mm
+
+        self.msp.add_text(
+            text_content,
+            dxfattribs={
+                'height': text_height,
+                'color': path.color,
+                'style': 'DimStyle',
+                'width': 0.75
+            }
+        ).set_placement(
+            text_pos,
+            align=TextEntityAlignment.BOTTOM_LEFT  # 左下角对齐拐点
+        )
