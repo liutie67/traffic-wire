@@ -9,8 +9,8 @@ from core.connection_manager import ConnectionManager
 
 if __name__ == "__main__":
     # 使用之前生成的 DXF 作为输入
-    input_file = "dxf-original/隧道出图.dxf"
-    output_file = "dxf-drew/隧道出图-test1.dxf"
+    input_file = "dxf-original/大兴隧道出图.dxf"
+    output_file = "dxf-drew/大兴隧道出图-test1.dxf"
 
     # 如果文件不存在，创建一个简单的测试文件
     if not os.path.exists(input_file):

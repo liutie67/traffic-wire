@@ -26,7 +26,12 @@ class DXFVisualizer:
 
         # 确保标注字体样式存在
         if 'DimStyle' not in doc.styles:
-            doc.styles.new('DimStyle', dxfattribs={'font': 'simhei.ttf'})
+            # doc.styles.new('DimStyle', dxfattribs={'font': '仿宋_GB2312.ttf'})
+            doc.styles.new('DimStyle', dxfattribs={
+                # 'font': '宋体.ttf',
+                'font': '仿宋_GB2312.ttf',
+                'width': 0.7
+            })
 
     def draw_all(self):
         """
@@ -119,5 +124,10 @@ class DXFVisualizer:
             label_text = f"{path.line_type_name}: {total_len:.0f}mm"
             self.msp.add_text(
                 label_text,
-                dxfattribs={'height': 2, 'color': path.color, 'style': 'DimStyle'}
+                dxfattribs={
+                    'height': 2,
+                    'color': path.color,
+                    'style': 'DimStyle',
+                    'width': 0.75
+                }
             ).set_placement((mid_point.x + 10, mid_point.y + 10))
