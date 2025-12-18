@@ -18,7 +18,7 @@ class EntityNode:
     height: float
     entity_type: str  # 'BLOCK' or 'BOXED_TEXT'
     label: str
-
+    type: str = '' # '车通' or 其他 ''
 
 @dataclass
 class ConnectionPath:

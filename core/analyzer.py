@@ -55,7 +55,7 @@ class DXFAnalyzer:
         self.doc = doc
         self.msp = doc.modelspace()
 
-    def find_blocks_by_name(self, name: str) -> List[EntityNode]:
+    def find_blocks_by_name(self, name: str, type='') -> List[EntityNode]:
         """
         查找所有指定名称的块参照，并转换为 EntityNode。
 
@@ -68,6 +68,7 @@ class DXFAnalyzer:
         -------
         List[EntityNode]
             找到的节点列表。
+            :param type:
         """
         nodes = []
         # 使用 query 快速查找
@@ -90,11 +91,12 @@ class DXFAnalyzer:
                 width=w,
                 height=h,
                 entity_type='BLOCK',
-                label=name
+                label=name,
+                type=type,
             ))
         return nodes
 
-    def find_boxed_texts(self, text_content: str) -> List[EntityNode]:
+    def find_boxed_texts(self, text_content: str, type='') -> List[EntityNode]:
         """
         查找内容匹配且被闭合多段线框住的文字。
 
@@ -107,6 +109,7 @@ class DXFAnalyzer:
         -------
         List[EntityNode]
             找到的节点列表（坐标为外框的中心）。
+            :param type:
         """
         nodes = []
 
@@ -170,7 +173,8 @@ class DXFAnalyzer:
                     width=best_match['width'],
                     height=best_match['height'],
                     entity_type='BOXED_TEXT',
-                    label=text.dxf.text
+                    label=text.dxf.text,
+                    type=type,
                 ))
         return nodes  # 返回所有匹配成功的节点列表
 

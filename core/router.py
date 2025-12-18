@@ -24,7 +24,7 @@ class ConnectionRequest:
         self.direction = self._calculate_direction()
 
     def _calculate_direction(self) -> str:
-        """判断源节点在目标节点的哪个方位"""
+        """判断源节点在目标节点的哪个方位，即要连接在target的哪个方向"""
         dx = self.source.center.x - self.target.center.x
         dy = self.source.center.y - self.target.center.y
         # 简单的四象限判断：如果不重叠，看哪个轴距离更远
@@ -32,6 +32,9 @@ class ConnectionRequest:
             return Direction.RIGHT if dx > 0 else Direction.LEFT
         else:
             return Direction.TOP if dy > 0 else Direction.BOTTOM
+
+
+
 
 
 # ==========================================
@@ -54,6 +57,7 @@ class RouteEngine:
         self.paths = []  # 存储最终计算好可以直接画的路径对象
         self._intersections = {}  # 缓存交点信息
         self.groups = defaultdict(lambda: defaultdict(list))
+        self.y_nocross = 10385
 
     def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
@@ -63,10 +67,34 @@ class RouteEngine:
             return
 
         for src in sources:
-            # 1.1 寻找最近目标 (曼哈顿距离)
-            nearest_target = min(targets, key=lambda t:
-            abs(t.center.x - src.center.x) + abs(t.center.y - src.center.y)
-                                 )
+            # 定义距离计算函数（曼哈顿距离），避免重复写 lambda
+            def get_manhattan_dist(t):
+                return abs(t.center.x - src.center.x) + abs(t.center.y - src.center.y)
+
+            # --- 核心修改开始 ---
+
+            # 1. 筛选出“同侧”的目标 (不跨越 y_nocross)
+            # 逻辑：(src.y - line) * (target.y - line) >= 0 意味着两者都在线上方或都在线下方
+            valid_targets = [
+                t for t in targets
+                if ((src.center.y - self.y_nocross) * (t.center.y - self.y_nocross) >= 0) or (t.type == '车通')
+            ]
+
+            # 2. 决定在哪个池子里找最近
+            if valid_targets:
+                # 优先方案：如果有同侧目标，就在同侧目标里找最近的
+                # 即使这个目标比对面的目标远，也会被选中（符合你的要求）
+                search_pool = valid_targets
+            else:
+                # 兜底方案：如果没有同侧目标（全都跨线了），为了保证连通性，
+                # 只能在所有目标里找最近的（或者你可以选择 continue 跳过不连）
+                search_pool = targets
+                # print(f"Warning: Source {src.label} has to cross the line.")
+
+            # 3. 执行查找
+            nearest_target = min(search_pool, key=get_manhattan_dist)
+
+            # --- 核心修改结束 ---
 
             # 1.2 创建请求对象
             request = ConnectionRequest(src, nearest_target, color, label)
