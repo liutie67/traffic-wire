@@ -17,14 +17,19 @@ class ConnectionManager:
     项目入口类，协调分析、路由和绘制。
     """
 
-    def __init__(self, dxf_path: str):
+    def __init__(self, dxf_path: str, source_texts: list, source_blocks: list, target_texts: list, target_blocks: list):
         if not os.path.exists(dxf_path):
             raise FileNotFoundError(f"File {dxf_path} not found.")
 
         self.doc = ezdxf.readfile(dxf_path)
         self.analyzer = DXFAnalyzer(self.doc)
-        self.router = RouteEngine(jump_radius=30.0)  # 设置跳线弧半径
+        self.router = RouteEngine(self.doc.modelspace(), jump_radius=1.5)  # 设置跳线弧半径
         self.visualizer = DXFVisualizer(self.doc, self.router)
+
+        self.source_texts = source_texts
+        self.source_blocks = source_blocks
+        self.target_texts = target_texts
+        self.target_blocks = target_blocks
 
     def run(self, output_path: str):
         """
@@ -36,34 +41,38 @@ class ConnectionManager:
         # 在这里修改你需要查找的源对象和目标对象
 
         # 示例 A: 找到所有 PLC
-        plcs = self.analyzer.find_boxed_texts("PLC")
-        lcs = self.analyzer.find_blocks_by_name("区域控制器")
-        plc = plcs + lcs
+        plc_blocks = []
+        plc_texts = []
+        for target_text in self.target_texts:
+            p_t = self.analyzer.find_boxed_texts(target_text)
+            plc_texts.append(p_t)
+        for target_block in self.target_blocks:
+            p_b = self.analyzer.find_boxed_texts(target_block)
+            plc_blocks.append(p_b)
+        plc = plc_blocks + plc_texts
 
-        # 连接规则 1: 把所有 车道指示器 连到 PLC，用 红色(1) 线
-        self.router.connect_nearest(
-            sources=self.analyzer.find_blocks_by_name("车道指示器（右洞）"),
-            targets=plc,
-            color=1,  # Red
-            label="PLC2车道指示器"
-        )
+        color_num = 1
+        for source_block in self.source_blocks:
+            self.router.add_routing_task(
+                sources=self.analyzer.find_blocks_by_name(source_block),
+                targets=plc,
+                color=color_num,  # Red
+                label=source_block
+            )
+            color_num += 1
 
-        self.router.connect_nearest(
-            sources=self.analyzer.find_boxed_texts("LD"),
-            targets=plc,
-            color=2,  # Red
-            label="PLC2亮度检测器"
-        )
-
-        self.router.connect_nearest(
-            sources=self.analyzer.find_blocks_by_name("风机控制器"),
-            targets=plc,
-            color=3,  # Red
-            label="PLC2风机"
-        )
+        for source_text in self.source_texts:
+            self.router.add_routing_task(
+                sources=self.analyzer.find_boxed_texts(source_text),
+                targets=plc,
+                color=color_num,  # Red
+                label=source_text
+            )
+            color_num += 1
 
         print("3. 正在绘制连线和处理交叉...")
-        self.visualizer.draw_all()
+        self.router.execute_routing()
+        self.router.draw_all()
 
         print(f"4. 保存文件至: {output_path}")
         self.doc.saveas(output_path)

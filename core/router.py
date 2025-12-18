@@ -1,7 +1,37 @@
+from collections import defaultdict
+
 from ezdxf.math import Vec2
 from typing import List, Dict
 
 from core.data_structure import EntityNode, ConnectionPath
+
+
+# --- 数据结构辅助 ---
+class Direction:
+    TOP = 'top'
+    BOTTOM = 'bottom'
+    LEFT = 'left'
+    RIGHT = 'right'
+
+class ConnectionRequest:
+    """暂时存储连线请求的数据结构"""
+    def __init__(self, source: 'EntityNode', target: 'EntityNode', color: int, label: str):
+        self.source = source
+        self.target = target
+        self.color = color
+        self.label = label
+        # 预计算方向
+        self.direction = self._calculate_direction()
+
+    def _calculate_direction(self) -> str:
+        """判断源节点在目标节点的哪个方位"""
+        dx = self.source.center.x - self.target.center.x
+        dy = self.source.center.y - self.target.center.y
+        # 简单的四象限判断：如果不重叠，看哪个轴距离更远
+        if self.source.center.y - self.source.height/2 < self.target.center.y < self.source.center.y + self.source.height/2:
+            return Direction.RIGHT if dx > 0 else Direction.LEFT
+        else:
+            return Direction.TOP if dy > 0 else Direction.BOTTOM
 
 
 # ==========================================
@@ -12,66 +42,130 @@ class RouteEngine:
     """
     负责计算连线路径、处理交叉回避逻辑。
     """
-
-    def __init__(self, jump_radius: float = 15.0):
+    def __init__(self, msp, jump_radius=2.5):
         """
         Parameters
         ----------
         jump_radius : float
             交叉时半圆弧的半径。
         """
+        self.msp = msp
         self.jump_radius = jump_radius
-        self.paths: List[ConnectionPath] = []
+        self.paths = []  # 存储最终计算好可以直接画的路径对象
+        self._intersections = {}  # 缓存交点信息
+        self.groups = defaultdict(lambda: defaultdict(list))
 
-    def connect_nearest(self, sources: List[EntityNode], targets: List[EntityNode],
-                        color: int, label: str):
+    def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
-        将每个源节点连接到最近的目标节点（曼哈顿距离）。
-
-        Parameters
-        ----------
-        sources : List[EntityNode]
-            需要连线的源对象列表。
-        targets : List[EntityNode]
-            目标对象列表（如主机、中心设备）。
-        color : int
-            线条颜色 (ACI)。
-        label : str
-            线条类型标注。
+        [主入口] 执行批量连线任务：包含 分组 -> 排序 -> 分配 -> 路径生成
         """
         if not targets:
-            print("Warning: No targets provided for connection.")
             return
 
         for src in sources:
-            # 1. 寻找最近目标 (使用曼哈顿距离)
+            # 1.1 寻找最近目标 (曼哈顿距离)
             nearest_target = min(targets, key=lambda t:
             abs(t.center.x - src.center.x) + abs(t.center.y - src.center.y)
                                  )
 
-            # 2. 生成曼哈顿路径点 (简单的 L 型走线)
-            # 策略：先水平走，再垂直走；或者先垂直再水平。
-            # 为了减少重叠，可以根据坐标相对位置简单的随机化或固定策略。
-            # 这里采用：源 -> X对齐 -> 目标
+            # 1.2 创建请求对象
+            request = ConnectionRequest(src, nearest_target, color, label)
 
-            # 为了避免线直接穿过对象的中心，我们应该从对象的边缘出发
-            # (这里为了简化代码，暂时从中心出发，实际项目需计算边缘锚点)
-            p1 = src.center
-            p2 = nearest_target.center
+            # 1.3 放入对应分组
+            self.groups[nearest_target.handle][request.direction].append(request)
 
-            # 生成拐点 (Corner)
-            corner = Vec2(p2.x, p1.y)  # 先横着走，再竖着走
+    def execute_routing(self):
+        # --- 步骤 2 & 3: 排序与分配端口，并生成路径 ---
+        self._generate_distributed_paths(self.groups)
 
-            points = [p1, corner, p2]
+    def _generate_distributed_paths(self, groups):
+        """
+        处理分组数据，计算均匀分布的端口，生成最终路径
+        """
+        for target_handle, dir_map in groups.items():
+            # 这里我们需要获取 target 实体本身的宽高等信息
+            # 假设我们可以通过 request.target 获取到（因为同一个组 target 相同）
 
-            path = ConnectionPath(
-                start_node=src,
-                end_node=nearest_target,
-                points=points,
-                color=color,
-                line_type_name=label
-            )
-            self.paths.append(path)
+            for direction, requests in dir_map.items():
+                if not requests: continue
+
+                target_node = requests[0].target
+
+                # --- 核心修改：调用新的分治排序逻辑 ---
+                # 这将直接原地修改 requests 的顺序
+                self._sort_group_requests(requests, target_node, direction)
+
+                # --- 分配 (Distribution) ---
+                # 计算目标边上的等分点
+                count = len(requests)
+                port_points = self._calculate_port_points(target_node, direction, count)
+
+                # --- 生成路径 (Path Generation) ---
+                for req, end_point in zip(requests, port_points):
+                    # 构建 L 型路径： 源中心 -> 拐点 -> 目标边缘分配点
+
+                    p1 = req.source.center
+                    p2 = end_point  # 这是计算出来的位于目标边缘的点
+
+                    # 计算拐点
+                    # 逻辑：保持 L 型，拐点通常由 源的坐标 和 目标的进线轴 决定
+                    if direction in [Direction.TOP, Direction.BOTTOM]:
+                        # 侧面进线：先横走到目标X附近，再竖走到目标Y
+                        # 这里的 p2.x 是目标边缘，p2.y 是分配的高度
+                        corner = Vec2(p2.x, p1.y)
+                    else:
+                        # 上下进线：先竖走到目标Y附近，再横走到目标X
+                        corner = Vec2(p1.x, p2.y)
+
+                    # 路径点序列
+                    points = [p1, corner, p2]
+
+                    # 保存路径
+                    self.paths.append(type('PathStruct', (object,), {
+                        'points': points,
+                        'color': req.color,
+                        'line_type_name': req.label
+                    }))
+
+    def _calculate_port_points(self, node: 'EntityNode', direction: str, count: int) -> List[Vec2]:
+        """
+        算法核心：计算节点边缘上的 N 个均匀分布点
+        """
+        cx, cy = node.center.x, node.center.y
+        w, h = node.width, node.height
+        points = []
+
+        # 计算步长：总长 / (数量 + 1)
+        # 这样 1 个点就在 1/2 处，2 个点在 1/3 和 2/3 处
+        if direction == Direction.LEFT:
+            x_fixed = cx - w / 2  # 左边缘 X
+            step = h / (count + 1)
+            start_y = cy - h / 2
+            for i in range(count):
+                points.append(Vec2(x_fixed, start_y + step * (i + 1)))
+
+        elif direction == Direction.RIGHT:
+            x_fixed = cx + w / 2  # 右边缘 X
+            step = h / (count + 1)
+            start_y = cy - h / 2
+            for i in range(count):
+                points.append(Vec2(x_fixed, start_y + step * (i + 1)))
+
+        elif direction == Direction.TOP:
+            y_fixed = cy + h / 2  # 上边缘 Y
+            step = w / (count + 1)
+            start_x = cx - w / 2
+            for i in range(count):
+                points.append(Vec2(start_x + step * (i + 1), y_fixed))
+
+        elif direction == Direction.BOTTOM:
+            y_fixed = cy - h / 2  # 下边缘 Y
+            step = w / (count + 1)
+            start_x = cx - w / 2
+            for i in range(count):
+                points.append(Vec2(start_x + step * (i + 1), y_fixed))
+
+        return points
 
     def _detect_intersections(self) -> Dict[int, List[float]]:
         """
@@ -132,3 +226,211 @@ class RouteEngine:
             jumps[idx].sort()
 
         return jumps
+
+    def _sort_group_requests(self, requests: List[ConnectionRequest], target_node: 'EntityNode', direction: str):
+        """
+        [高精度排序] 象限分治排序策略：
+        为了消除交叉，根据源节点相对于目标节点的具体象限位置，
+        以及源节点到目标节点的'垂直距离'进行精细排序。
+
+        策略逻辑 (以 Top/Bottom 进线为例):
+        1. 以 Target 为中心，将源分为 'Left' 和 'Right' 两组。
+        2. Left 组 (Target 左侧): 距离 Target Y 越近(Close)，排在越前面(Index 小)。
+        3. Right 组 (Target 右侧): 距离 Target Y 越近(Close)，排在越后面(Index 大)。
+        4. 最终合并：[Left_Sorted] + [Right_Sorted]
+        """
+
+        tx, ty = target_node.center.x, target_node.center.y
+
+        # ==========================================================
+        # 场景 A: 左右进线 (连接到 Target 的 Left 或 Right 边缘)
+        # ==========================================================
+        if direction in [Direction.LEFT, Direction.RIGHT]:
+            # 1. 拆分：以 Target 的 Y 轴为界，分为 "上方组" 和 "下方组"
+            # group_low_y: 源在 Target 下方 (y < ty)
+            # group_high_y: 源在 Target 上方 (y >= ty)
+            group_low_y = [r for r in requests if r.source.center.y < ty]
+            group_high_y = [r for r in requests if r.source.center.y >= ty]
+
+            # 2. 排序逻辑：
+            # 目标是让线序呈 "U" 型或 "n" 型分布，避免交叉。
+
+            # --- 下方组 (Low Y) ---
+            # 逻辑：Y 越接近 Target (越大)，排在越前面 (对应端口的下方边缘)
+            # 即：按 Y 从大到小排 (Close -> Far)
+            group_low_y.sort(key=lambda r: r.source.center.y, reverse=True)
+
+            # --- 上方组 (High Y) ---
+            # 逻辑：Y 越接近 Target (越小)，排在越后面 (对应端口的上方边缘)
+            # 即：按 Y 从大到小排 (Close -> Far) -> 实际上这里为了衔接，
+            # 我们希望顺序是：[下方最接近] -> [下方远] ... [上方远] -> [上方最接近] ?
+            # 按照你的描述："右侧组内(即这里的高值组)...接近的排后面"
+            # 所以：按 Y 从小到大排 (Close -> Far)
+            # 这样 list 的尾部就是 Y 最小 (最接近 Target) 的元素
+            group_high_y.sort(key=lambda r: r.source.center.y, reverse=False)  # 小 -> 大
+
+            # *修正逻辑确认*：
+            # 假设端口从下到上排列 (y小 -> y大)：
+            # 列表头 -> 端口下部； 列表尾 -> 端口上部。
+            # group_low_y (Reverse=True): [Y=40, Y=20]。Y=40(近)排前 -> 占下端口。OK。
+            # group_high_y (Reverse=False): [Y=60, Y=80]。Y=80(远)排前，Y=60(近)排后 -> 占上端口。OK。
+
+            # 3. 合并
+            requests[:] = group_low_y + group_high_y
+
+
+        # ==========================================================
+        # 场景 B: 上下进线 (连接到 Target 的 Top 或 Bottom 边缘)
+        # ==========================================================
+        else:
+            # 1. 拆分：以 Target 的 X 轴为界，分为 "左侧组" 和 "右侧组"
+            # group_left_x: 源在 Target 左侧 (x < tx)
+            # group_right_x: 源在 Target 右侧 (x >= tx)
+            group_left_x = [r for r in requests if r.source.center.x < tx]
+            group_right_x = [r for r in requests if r.source.center.x >= tx]
+
+            # 2. 排序逻辑：
+            # 端口通常是从左到右排列 (x小 -> x大)
+
+            # --- 左侧组 (Left X) ---
+            # 你的要求：在左侧组内，接近 Target 的 (Close) 排前面。
+            # 这里 "接近" 指的是 Y 轴距离吗？还是 X 轴？
+            # 通常解决交叉看的是 "非进线轴" 的坐标。
+            # 既然是上下进线，我们看 X 轴的分布是自然的，但你说要判断 center.y (垂直距离)。
+            # 假设你的逻辑是：
+            # 左侧组：Y 距离越小 (越近)，排越前。
+
+            # Key: 距离 Target Y 的绝对距离
+            group_left_x.sort(
+                key=lambda r: abs(r.source.center.y - ty),
+                reverse=False  # 距离小的(近)排前面
+            )
+
+            # --- 右侧组 (Right X) ---
+            # 你的要求：在右侧组内，接近 Target 的 (Close) 排后面。
+            # Key: 距离 Target Y 的绝对距离
+            group_right_x.sort(
+                key=lambda r: abs(r.source.center.y - ty),
+                reverse=True  # 距离大的(远)排前面 -> 距离小的(近)排后面
+            )
+
+            # 3. 合并
+            requests[:] = group_left_x + group_right_x
+
+    def draw_all(self):
+        """
+        执行绘制操作：画线、画跳线弧、画标注。
+        (基本保留了你原来的逻辑，针对数据结构做了微调)
+        """
+        # 1. 获取所有需要跳跃的信息
+        jumps_map = self._detect_intersections()
+
+        for i, path in enumerate(self.paths):
+            points = path.points
+
+            # --- 优化：如果线段太短(重叠)，清理点 ---
+            # 有时候 p1 和 corner 重合(直线)，需要去重
+            clean_points = [points[0]]
+            for p in points[1:]:
+                if p.distance(clean_points[-1]) > 1e-4:
+                    clean_points.append(p)
+            points = clean_points
+            if len(points) < 2: continue
+
+            # 构建 LWPOLYLINE 的顶点数据
+            poly_points = []
+
+            for j in range(len(points) - 1):
+                start = points[j]
+                end = points[j + 1]
+
+                # 检查这一段是否是竖线
+                is_vertical = abs(start.x - end.x) < 1e-4
+
+                # 获取该段线上的跳跃点
+                # 注意：这里假设 jumps_map 返回 {path_index: [y1, y2...]}
+                # 实际上你需要更精细的 map，比如 {(path_index, segment_index): [y_coords]}
+                # 为了保持你原有逻辑，这里简化处理
+                all_path_jumps = jumps_map.get(i, [])
+
+                path_jumps = []
+                if is_vertical and all_path_jumps:
+                    y_min, y_max = min(start.y, end.y), max(start.y, end.y)
+                    path_jumps = [jy for jy in all_path_jumps if y_min < jy < y_max]
+
+                # --- 绘制逻辑 (保留你的跳线算法) ---
+                if is_vertical and path_jumps:
+                    # 确保跳跃点顺序与画线方向一致
+                    path_jumps.sort(reverse=(start.y > end.y))
+
+                    r = self.jump_radius
+                    current_start = start.y
+
+                    # 添加该段的起点
+                    if j == 0:  # 只有整条线的第一个点才需要显式添加，中间点在上一段结束时已处理
+                        poly_points.append((start.x, start.y, 0, 0, 0))
+                    elif poly_points:
+                        # 如果不是第一段，确保前一段的终点就是这一段的起点，无需重复添加
+                        # 但如果上一段有 bulge，可能需要注意衔接
+                        pass
+
+                    # 处理中间的跳跃
+                    # 注意：poly_points 是连续的，只需 append 后续点
+                    # 你的原逻辑略微有些重复 append 起点，这里优化一下流式添加
+
+                    # 临时修正：为了完全兼容你的原逻辑结构，这里重写内部循环
+                    # 你的原逻辑在每一段都重新 append 起点，这会导致多义线顶点重叠
+                    # 建议：LWPolyline 只要按顺序给点即可
+
+                    last_y = start.y
+
+                    for jy in path_jumps:
+                        if start.y > end.y:  # 向下画
+                            before = jy + r
+                            after = jy - r
+                            bulge = 1.0
+                        else:  # 向上画
+                            before = jy - r
+                            after = jy + r
+                            bulge = -1.0
+
+                        # 直线走到起跳点
+                        poly_points.append((start.x, before, 0, 0, bulge))
+                        # 弧线跳到落地后 (bulge作用在上一行加入的点和这一行加入的点之间)
+                        poly_points.append((start.x, after, 0, 0, 0))
+
+                    # 最后走到终点
+                    poly_points.append((end.x, end.y, 0, 0, 0))
+
+                else:
+                    # 普通线段 (横线 或 无跳跃竖线)
+                    if j == 0:
+                        poly_points.append((start.x, start.y, 0, 0, 0))
+                    poly_points.append((end.x, end.y, 0, 0, 0))
+
+            # 绘制多段线实体
+            self.msp.add_lwpolyline(
+                poly_points,
+                dxfattribs={'color': path.color}
+            )
+
+            # --- 2. 添加文字标注 (保持不变) ---
+            total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
+
+            # 找合适的标注位置
+            if len(points) >= 2:
+                # 尽量标在最长的那一段，或者第一段
+                # 这里简单取第一段的中间
+                mid_point = points[0].lerp(points[1], 0.5)
+            else:
+                mid_point = points[0]
+
+            self.msp.add_text(
+                f"{path.line_type_name}: {total_len:.0f}mm",
+                dxfattribs={
+                    'height': 2,
+                    'color': path.color,
+                    'style': 'DimStyle',
+                    'width': 0.75
+                }
+            ).set_placement((mid_point.x + 2, mid_point.y + 2))  # 稍微偏移一点

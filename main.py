@@ -1,5 +1,6 @@
 import os
 import ezdxf
+from datetime import datetime
 
 from core.connection_manager import ConnectionManager
 
@@ -8,9 +9,17 @@ from core.connection_manager import ConnectionManager
 # ==========================================
 
 if __name__ == "__main__":
+    formatted_time = datetime.now().strftime("%m%d(%H%M)%S")
+
+    dxf_filename = "Your Dxf File's Name without Suffix"
     # 使用之前生成的 DXF 作为输入
-    input_file = "dxf-original/大兴隧道出图.dxf"
-    output_file = "dxf-drew/大兴隧道出图-test1.dxf"
+    input_file = fr"dxf-original/{dxf_filename}.dxf"
+    output_file = fr"dxf-drew/{dxf_filename}-test{formatted_time}.dxf"
+    source_texts = []
+    source_blocks = []
+    target_texts = []
+    target_blocks = []
+
 
     # 如果文件不存在，创建一个简单的测试文件
     if not os.path.exists(input_file):
@@ -26,7 +35,12 @@ if __name__ == "__main__":
         doc.saveas(input_file)
 
     try:
-        manager = ConnectionManager(input_file)
+        manager = ConnectionManager(input_file,
+                                    source_texts=source_texts,
+                                    source_blocks=source_blocks,
+                                    target_texts=target_texts,
+                                    target_blocks=target_blocks,
+                                    )
         manager.run(output_file)
     except Exception as e:
         print(f"运行出错: {e}")
