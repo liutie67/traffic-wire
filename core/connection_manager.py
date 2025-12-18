@@ -17,7 +17,13 @@ class ConnectionManager:
     项目入口类，协调分析、路由和绘制。
     """
 
-    def __init__(self, dxf_path: str, source_texts: list, source_blocks: list, target_texts: list, target_blocks: list):
+    def __init__(self, dxf_path: str,
+                 source_texts: list,
+                 source_blocks: list,
+                 target_texts: list,
+                 target_blocks: list,
+                 blocks_to_delete: list=[],
+                 layers_to_delete: list=[],):
         if not os.path.exists(dxf_path):
             raise FileNotFoundError(f"File {dxf_path} not found.")
 
@@ -30,8 +36,16 @@ class ConnectionManager:
         self.source_blocks = source_blocks
         self.target_texts = target_texts
         self.target_blocks = target_blocks
+        self.blocks_to_delete = blocks_to_delete
+        self.layers_to_delete = layers_to_delete
 
     def run(self, output_path: str):
+        for block in self.blocks_to_delete:
+            self.analyzer.delete_block_refs_by_name(block)
+
+        for layer in self.layers_to_delete:
+            self.analyzer.delete_layer_by_name(layer)
+
         """
         运行主流程
         """

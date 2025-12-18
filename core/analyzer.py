@@ -178,5 +178,67 @@ class DXFAnalyzer:
                 ))
         return nodes  # 返回所有匹配成功的节点列表
 
+    def delete_layer_by_name(self, layer_name: str) -> int:
+        """
+        删除指定名称的图层以及该图层上的所有实体。
+
+        注意：此操作仅删除模型空间(ModelSpace)中该图层的实体。
+        如果该图层存在，还会尝试从图层表中移除图层定义。
+
+        Parameters
+        ----------
+        layer_name : str
+            要删除的图层名称。
+
+        Returns
+        -------
+        int
+            被删除的实体数量。
+        """
+        # 1. 查找模型空间中所有属于该图层的实体
+        # ezdxf 的 query 语法：*[layer=="name"] 匹配任意类型实体
+        entities = self.msp.query(f'*[layer=="{layer_name}"]')
+        count = len(entities)
+
+        # 2. 从模型空间删除实体
+        for entity in entities:
+            # delete_entity 从布局中移除实体并销毁它
+            self.msp.delete_entity(entity)
+
+        # 3. 删除图层定义（如果存在）
+        # 只有删除了实体后，删除图层定义才是安全的，否则会产生引用无效图层的实体
+        if layer_name in self.doc.layers:
+            try:
+                self.doc.layers.remove(layer_name)
+            except Exception as e:
+                print(f"Warning: Failed to remove layer definition '{layer_name}': {e}")
+
+        return count
+
+    def delete_block_refs_by_name(self, block_name: str) -> int:
+        """
+        删除模型空间中所有指定名称的块参照（Insert）。
+        注意：这只删除“引用”（图纸上看到的实例），不删除块定义本身。
+
+        Parameters
+        ----------
+        block_name : str
+            目标块的名称。
+
+        Returns
+        -------
+        int
+            被删除的块参照数量。
+        """
+        # 1. 查找所有该名称的 INSERT 实体
+        block_refs = self.msp.query(f'INSERT[name=="{block_name}"]')
+        count = len(block_refs)
+
+        # 2. 逐个删除
+        for insert in block_refs:
+            self.msp.delete_entity(insert)
+
+        return count
+
 
 
