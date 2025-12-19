@@ -65,6 +65,7 @@ class RouteEngine:
         self._intersections = {}  # 缓存交点信息
         self.groups = defaultdict(lambda: defaultdict(list))
         self.y_nocross = 10385
+        self.const_width = 0.24
 
     def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
@@ -452,7 +453,7 @@ class RouteEngine:
             # 绘制多段线实体
             self.msp.add_lwpolyline(
                 poly_points,
-                dxfattribs={'color': path.color}
+                dxfattribs={'color': path.color, 'const_width': self.const_width},
             )
 
             # --- 2. 添加文字标注 (保持不变) ---
@@ -518,13 +519,13 @@ class RouteEngine:
         # 第一步：画短斜线
         self.msp.add_lwpolyline(
             [p_tick_start, p_tick_end],
-            dxfattribs={'color': path.color}
+            dxfattribs={'color': path.color, 'const_width': self.const_width},
         )
 
         # 第二步：画引出线和托盘线
         self.msp.add_lwpolyline(
             [p_anchor, p_elbow, p_shelf_end],
-            dxfattribs={'color': path.color}
+            dxfattribs={'color': path.color, 'const_width': self.const_width},
         )
 
         # 6. 绘制文字 (关键修改：对齐方式)
