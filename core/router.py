@@ -461,64 +461,78 @@ class RouteEngine:
 
     def _add_annotation(self, path, points: List[Vec2]):
         """
-        绘制引线标注 (斜线切断样式)：
-        1. 短斜线 (Tick): 穿过连线中点，形成切痕。
-        2. 引出线 (Leader): 从中点引出到右上方。
-        3. 托盘线 (Shelf): 水平托住文字。
+        绘制引线标注 (斜线切断样式) - 智能方向版：
+        根据连线走向自动判断引线是向左还是向右引出，避免遮挡。
         """
         if not points or len(points) < 2:
             return
+
+        # --- 新增逻辑：判断连线整体走向 ---
+        # 如果终点在起点的右侧 (x变大)，说明是往右走，引线改为向左引出 (-1)
+        # 如果终点在起点的左侧 (x变小)，说明是往左走，引线保持向右引出 (1)
+        is_flowing_right = points[-1].x > points[0].x
+        dir_sign = -1 if is_flowing_right else 1
 
         # 1. 计算文字内容
         total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
         text_content = f"{path.line_type_name}: {total_len:.0f}mm"
 
-        # 2. 确定锚点 (P_anchor): 连线第一段的中点
+        # 2. 确定锚点 (P_anchor): 比较前两段，选较长一段的中点
+        # 先默认取第一段中点
         p_anchor = points[0].lerp(points[1], 0.5)
 
+        # 如果存在第二段 (即至少有3个点)，比较长度
+        if len(points) > 2:
+            len_1 = points[0].distance(points[1])
+            len_2 = points[1].distance(points[2])
+
+            # 如果第二段比第一段长，改用第二段中点
+            if len_2 > len_1:
+                p_anchor = points[1].lerp(points[2], 0.5)
+
         # 3. 定义几何参数 (单位: mm)
-        tick_size = 0.75  # 短斜线的一半长度 (总长约 3mm)
-        leader_len = 3  # 引出线长度
+        tick_size = 0.75
+        leader_len = 3
         text_height = 2.0
-        # 估算横线长度 (文字宽 + 少量余量)
         text_width_approx = len(text_content) * text_height * 0.8
         shelf_len = text_width_approx + 2
 
         # 4. 计算关键坐标点
 
-        # A. 短斜线 (Tick): 从左上到右下，穿过锚点
-        # 修改：将 Y 方向改为负，向量指向右下 (1.5, -1.5)
-        tick_vec = Vec2(tick_size, -tick_size)
-        # 起点 = 锚点 - 向量 = 锚点 - (正, 负) = 锚点 + (负, 正) -> 左上
+        # A. 短斜线 (Tick): 保持不变 (左上到右下)
+        tick_vec = Vec2(tick_size*dir_sign, -tick_size)
         p_tick_start = p_anchor - tick_vec
-        # 终点 = 锚点 + 向量 = 锚点 + (正, 负) -> 右下
         p_tick_end = p_anchor + tick_vec
 
-        # B. 引出线 (Leader): 从锚点直接引出到右上方
-        # 向量 (6, 6)
-        leader_vec = Vec2(leader_len, leader_len)
+        # B. 引出线 (Leader): 根据 dir_sign 翻转 X 轴方向
+        # 原来是 (3, 3)，现在可能是 (-3, 3)
+        leader_vec = Vec2(leader_len * dir_sign, leader_len)
         p_elbow = p_anchor + leader_vec  # 拐点
 
-        # C. 托盘线 (Shelf): 水平向右
-        p_shelf_end = p_elbow + Vec2(shelf_len, 0)
+        # C. 托盘线 (Shelf): 根据 dir_sign 翻转延伸方向
+        # 原来是向右延伸，现在可能向左延伸
+        p_shelf_end = p_elbow + Vec2(shelf_len * dir_sign, 0)
 
         # 5. 绘制图形
 
-        # 第一步：画短斜线 (Tick) -> 也就是你说的“构成一个叉”的那一笔
+        # 第一步：画短斜线
         self.msp.add_lwpolyline(
             [p_tick_start, p_tick_end],
             dxfattribs={'color': path.color}
         )
 
-        # 第二步：画引出线和托盘线 (连在一起) -> 从中心引出
+        # 第二步：画引出线和托盘线
         self.msp.add_lwpolyline(
             [p_anchor, p_elbow, p_shelf_end],
             dxfattribs={'color': path.color}
         )
 
-        # 6. 绘制文字
-        # 文字放在托盘线上方
-        text_pos = p_elbow + Vec2(0, 0.5)  # 稍微向上偏移 0.5mm
+        # 6. 绘制文字 (关键修改：对齐方式)
+        text_pos = p_elbow + Vec2(0, 0.5)  # 稍微向上偏移
+
+        # 如果引线向右 (dir=1)，文字起点在拐点，设为左对齐 (BOTTOM_LEFT)
+        # 如果引线向左 (dir=-1)，文字终点在拐点，设为右对齐 (BOTTOM_RIGHT)
+        align_mode = TextEntityAlignment.BOTTOM_RIGHT if is_flowing_right else TextEntityAlignment.BOTTOM_LEFT
 
         self.msp.add_text(
             text_content,
@@ -530,5 +544,5 @@ class RouteEngine:
             }
         ).set_placement(
             text_pos,
-            align=TextEntityAlignment.BOTTOM_LEFT  # 左下角对齐拐点
+            align=align_mode
         )
