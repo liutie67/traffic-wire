@@ -495,7 +495,7 @@ class RouteEngine:
         leader_len = 3
         text_height = 2.0
         text_width_approx = len(text_content) * text_height * 0.8
-        shelf_len = text_width_approx + 2
+        shelf_len = text_width_approx * 0.7
 
         # 4. 计算关键坐标点
 
