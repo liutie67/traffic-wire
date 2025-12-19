@@ -23,7 +23,8 @@ class ConnectionManager:
                  target_texts: list,
                  target_blocks: list,
                  blocks_to_delete: list=[],
-                 layers_to_delete: list=[],):
+                 layers_to_delete: list=[],
+                 wire_types: dict={},):
         if not os.path.exists(dxf_path):
             raise FileNotFoundError(f"File {dxf_path} not found.")
 
@@ -38,6 +39,7 @@ class ConnectionManager:
         self.target_blocks = target_blocks
         self.blocks_to_delete = blocks_to_delete
         self.layers_to_delete = layers_to_delete
+        self.wire_types = wire_types
 
     def run(self, output_path: str):
         for block in self.blocks_to_delete:
@@ -71,7 +73,7 @@ class ConnectionManager:
                 sources=self.analyzer.find_blocks_by_name(source_block),
                 targets=plc,
                 color=color_num,  # Red
-                label=source_block
+                label=self.wire_types[source_block] if source_block in self.wire_types.keys() else source_block
             )
             color_num += 1
 
@@ -80,14 +82,14 @@ class ConnectionManager:
                 sources=self.analyzer.find_boxed_texts(source_text),
                 targets=plc,
                 color=color_num,  # Red
-                label=source_text
+                label=self.wire_types[source_text] if source_text in self.wire_types.keys() else source_text
             )
             color_num += 1
 
-        print("3. 正在绘制连线和处理交叉...")
+        print("2. 正在绘制连线和处理交叉...")
         self.router.execute_routing()
         self.router.draw_all()
 
-        print(f"4. 保存文件至: {output_path}")
+        print(f"3. 保存文件至: {output_path}")
         self.doc.saveas(output_path)
         print("完成！")
