@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 
 from ezdxf.enums import TextEntityAlignment
@@ -112,11 +113,20 @@ class RouteEngine:
             grid_router = GridRouter(cell_size=self.cell_size)
             for target_handle, dir_map in self.groups.items():
                 for direction, requests in dir_map.items():
+                    for request in requests:
+                        x, y = request.source.center
+                        width = request.source.width# + 2*self.cell_size
+                        height = request.source.height# + 2*self.cell_size
+                        grid_router.mark_obstacle(x - width/2, y - height/2, x + width/2 , y + height/2)
+
+            for target_handle, dir_map in self.groups.items():
+                for direction, requests in dir_map.items():
                     if not requests: continue
                     target_node = requests[0].target
                     # --- 核心修改：调用新的分治排序逻辑 ---
                     # 这将直接原地修改 requests 的顺序
                     self._sort_group_requests(requests, target_node, direction)
+                    print(f"{len(requests)} path to find...")
                     for request in requests:
                         points = grid_router.find_path(request.source.center, request.target.center)
                         self.paths.append(
@@ -558,6 +568,7 @@ class GridRouter:
         self.cell_size = cell_size
         self.grid = {}  # 记录已占用的格子: (x, y) -> cost
         self.paths = []
+        self.path_num = 0
 
     def world_to_grid(self, x, y):
         return int(round(x / self.cell_size)), int(round(y / self.cell_size))
@@ -571,10 +582,11 @@ class GridRouter:
         g_max_x, g_max_y = self.world_to_grid(max_x, max_y)
         for x in range(g_min_x, g_max_x + 1):
             for y in range(g_min_y, g_max_y + 1):
-                self.grid[(x, y)] = float('inf')  # 无穷大代价
+                self.grid[(x, y)] = float('100')  # 无穷大代价
 
     def find_path(self, start_pos, end_pos):
-        print("Finding path for : {} to {}".format(start_pos, end_pos))
+        self.path_num += 1
+        print(f"{self.path_num:3d} - Finding path for : ({start_pos.x:.6f},{start_pos.y:.6f}) to ({end_pos.x:.0f},{end_pos.y:.0f})")
         start_node = self.world_to_grid(start_pos.x, start_pos.y)
         end_node = self.world_to_grid(end_pos.x, end_pos.y)
 
@@ -596,7 +608,11 @@ class GridRouter:
 
             # 探索 4 个方向
             directions = [(0, 1), (0, -1), (1, 0), (-1, 0)]
+            finding_steps = 0
             for dx, dy in directions:
+                finding_steps += 1
+                if finding_steps % 10000 == 0:
+                    print("\t Calculating times: {}".format(finding_steps))
                 neighbor = (current[0] + dx, current[1] + dy)
 
                 # 基础移动代价
@@ -617,16 +633,78 @@ class GridRouter:
                 new_cost = current_cost + move_cost
 
                 # 4. 启发式函数 (曼哈顿距离)
-                heuristic = abs(end_node[0] - neighbor[0]) + abs(end_node[1] - neighbor[1])
+                weight = 5
+                heuristic = (abs(end_node[0] - neighbor[0]) + abs(end_node[1] - neighbor[1])) * weight
 
                 heapq.heappush(queue, (new_cost + heuristic, new_cost, neighbor, path + [neighbor], current_dir))
 
         return None  # 没找到路径
 
-    def _mark_path_occupied(self, path):
-        """将路径上的点标记为高代价，迫使下一条线绕路"""
-        for p in path:
-            if p not in self.grid:
-                self.grid[p] = 50  # 设置一个较高的代价，但不至于完全不可走(允许交叉)
+    # 2. 优化后的主函数
+    def _mark_path_occupied(self, path, r=0):
+        """
+        将路径及其周围半径 r 内的点标记为高代价。
+        优化版：使用预计算的 Brush，消除循环内的 sqrt 计算。
+        """
+        base_cost = 50
+
+        # 获取预计算好的代价模板 (dx, dy) -> cost
+        brush = self._get_brush(r, base_cost)
+
+        # 1. 记录当前路径对周围产生的【最大】代价
+        # 使用 dict.get 略微比 if-else 慢，但在大量数据下，逻辑简单的 if 更快
+        current_path_influence = {}
+
+        for cx, cy in path:
+            # 直接遍历模板，不需要再算范围和距离
+            for (dx, dy), cost in brush.items():
+                neighbor = (cx + dx, cy + dy)
+
+                # 核心逻辑：只保留该路径对该点产生的最大影响
+                # (防止路径上相邻点对同一点重复叠加)
+                if neighbor in current_path_influence:
+                    if cost > current_path_influence[neighbor]:
+                        current_path_influence[neighbor] = cost
+                else:
+                    current_path_influence[neighbor] = cost
+
+        # 2. 将计算好的当前路径“力场”应用到全局网格中
+        for p, cost in current_path_influence.items():
+            if p in self.grid:
+                self.grid[p] += cost  # 叠加代价
             else:
-                self.grid[p] += 50  # 叠加代价
+                self.grid[p] = cost  # 新增代价
+
+    # 1. 新增一个辅助函数，用于生成或获取缓存的“代价笔刷”
+    def _get_brush(self, r, base_cost):
+        """
+        预计算并缓存：一个点对周围产生的代价偏移量。
+        返回格式: { (dx, dy): cost, ... }
+        """
+        # 如果没有初始化过缓存字典，先初始化
+        if not hasattr(self, '_brush_cache'):
+            self._brush_cache = {}
+
+        # 如果缓存里已经有这个半径和代价的组合，直接返回（避免重复计算）
+        cache_key = (r, base_cost)
+        if cache_key in self._brush_cache:
+            return self._brush_cache[cache_key]
+
+        # --- 开始计算笔刷 ---
+        brush = {}
+        for x in range(-r, r + 1):
+            for y in range(-r, r + 1):
+                # 计算欧几里得距离
+                dist = math.sqrt(x ** 2 + y ** 2)
+
+                if dist <= r:
+                    # 线性衰减公式
+                    decay_factor = 1.0 - (dist / (r + 1))
+                    cost = int(base_cost * decay_factor)
+
+                    if cost > 0:
+                        brush[(x, y)] = cost
+
+        # 存入缓存
+        self._brush_cache[cache_key] = brush
+        return brush
