@@ -2,10 +2,28 @@ from collections import defaultdict
 
 from ezdxf.enums import TextEntityAlignment
 from ezdxf.math import Vec2
-from typing import List, Dict
+from typing import List, Dict, Tuple
 
 from core.data_structure import EntityNode, ConnectionPath
 
+def segments_intersect(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool:
+    """
+    判断线段 p1-p2 和 p3-p4 是否相交 (排除端点重合的情况)
+    使用向量叉积法 (Cross Product)
+    """
+    def ccw(A, B, C):
+        # 判定三点方向: (C.y-A.y) * (B.x-A.x) > (B.y-A.y) * (C.x-A.x)
+        return (C.y - A.y) * (B.x - A.x) > (B.y - A.y) * (C.x - A.x)
+
+    # 如果两条线段在矩形区域都不重叠，直接排除 (快速过滤)
+    if max(p1.x, p2.x) < min(p3.x, p4.x) or \
+       min(p1.x, p2.x) > max(p3.x, p4.x) or \
+       max(p1.y, p2.y) < min(p3.y, p4.y) or \
+       min(p1.y, p2.y) > max(p3.y, p4.y):
+        return False
+
+    # 核心判断
+    return ccw(p1, p3, p4) != ccw(p2, p3, p4) and ccw(p1, p2, p3) != ccw(p1, p2, p4)
 
 # --- 数据结构辅助 ---
 class Direction:
@@ -160,7 +178,8 @@ class RouteEngine:
                     self.paths.append(type('PathStruct', (object,), {
                         'points': points,
                         'color': req.color,
-                        'line_type_name': req.label
+                        'line_type_name': req.label,
+                        'source': req.source,
                     }))
 
     def _calculate_port_points(self, node: 'EntityNode', direction: str, count: int) -> List[Vec2]:
@@ -458,9 +477,9 @@ class RouteEngine:
 
             # --- 2. 添加文字标注 (保持不变) ---
             # --- 修改后：调用单独的标注函数 ---
-            self._add_annotation(path, points)
+            self._add_annotation(path, points, path_index=i)
 
-    def _add_annotation(self, path, points: List[Vec2]):
+    def _add_annotation_legacy(self, path, points: List[Vec2]):
         """
         绘制引线标注 (斜线切断样式) - 智能方向版：
         根据连线走向自动判断引线是向左还是向右引出，避免遮挡。
@@ -547,3 +566,220 @@ class RouteEngine:
             text_pos,
             align=align_mode
         )
+
+    def _add_annotation(self, path, points: List[Vec2], path_index: int = -1):
+        """
+        绘制引线标注 (全向智能避让版)：
+        1. 遍历每一段连线的中点作为潜在锚点。
+        2. 在每个锚点处，尝试 4 种引出方向 (右上, 左上, 右下, 左下)。
+        3. 文字始终保持水平并在托盘线上方。
+        4. 碰撞检测通过后立即停止尝试。
+        5. 兜底策略：如果全部碰撞，强制使用第一段的默认方向。
+        """
+        if not points or len(points) < 2:
+            return
+
+        # --- 0. 预计算通用参数 ---
+
+        # 判断连线整体走向 (用于设置尝试的优先级)
+        # 如果整体向右流 (is_flowing_right)，我们优先尝试向左引出 (-1)
+        is_flowing_right = points[-1].x > points[0].x
+        preferred_x_sign = -1 if is_flowing_right else 1
+
+        # 定义4个尝试方向 [(x_sign, y_sign), ...]
+        # 优先级排序：先尝试 preferred_x 方向 (上下都试)，再尝试反方向
+        # 这样能保证视觉上最"顺手"的方向最先被选中
+        directions_to_try = [
+            (preferred_x_sign, 1),  # 首选X方向，向上
+            (preferred_x_sign, -1),  # 首选X方向，向下
+            (-preferred_x_sign, 1),  # 反X方向，向上
+            (-preferred_x_sign, -1)  # 反X方向，向下
+        ]
+
+        # 计算文字内容
+        total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
+        text_content = f"{path.line_type_name}  {total_len + 30:.1f}米"
+
+        # 定义几何尺寸 (单位: mm)
+        tick_size = 0.75
+        leader_len = 3
+        text_height = 2.0
+        text_width_approx = len(text_content) * text_height * 0.8
+        shelf_len = text_width_approx * 0.7
+
+        # --- 1. 定义几何生成函数 ---
+        def generate_geometry(anchor_pos: Vec2, dir_x: int, dir_y: int):
+            """
+            根据锚点和XY方向生成几何体
+            dir_x: 1 (右) or -1 (左)
+            dir_y: 1 (上) or -1 (下)
+            """
+
+            # A. 短斜线 (Tick)
+            # 始终保持相对垂直的切断感，根据 dir_x 翻转
+            tick_vec = Vec2(tick_size * dir_x, -tick_size * dir_y)
+            p_t_start = anchor_pos - tick_vec
+            p_t_end = anchor_pos + tick_vec
+
+            # B. 引出线 (Leader)
+            # 根据 dir_x 和 dir_y 双向翻转
+            leader_vec = Vec2(leader_len * dir_x, leader_len * dir_y)
+            p_elb = anchor_pos + leader_vec
+
+            # C. 托盘线 (Shelf)
+            # 始终水平，方向跟随 dir_x
+            p_s_end = p_elb + Vec2(shelf_len * dir_x, 0)
+
+            # D. 生成碰撞检测包围盒
+            # 标注本身的线段
+            anno_segments = [
+                (p_t_start, p_t_end),
+                (anchor_pos, p_elb),
+                (p_elb, p_s_end)
+            ]
+
+            # 文字包围盒
+            # 规则：文字始终在托盘线上方 (y + t_h)
+            t_h = 3.5
+            # 矩形: p_elb -> p_s_end -> p_top_right -> p_top_left
+            p_top_left = p_elb + Vec2(0, t_h)
+            p_top_right = p_s_end + Vec2(0, t_h)
+
+            # 注意：如果 shelf 向左画，p_s_end x坐标比 p_elb 小，但作为包围盒点集没问题
+            text_box = [p_elb, p_s_end, p_top_right, p_top_left]
+
+            return {
+                'p_tick_start': p_t_start, 'p_tick_end': p_t_end,
+                'p_anchor': anchor_pos,
+                'p_elbow': p_elb, 'p_shelf_end': p_s_end,
+                'dir_x': dir_x,  # 记录最终采用的X方向用于文字对齐
+                'segments': anno_segments,
+                'text_box': text_box
+            }
+
+        # --- 2. 双重循环寻找最佳位置 ---
+
+        best_geometry = None
+        found_valid = False
+
+        # 外层循环：遍历连线的每一段 (寻找锚点)
+        for i in range(len(points) - 1):
+            if found_valid: break
+
+            # --- [新增] 长度过滤逻辑 ---
+            # 计算当前段长度
+            seg_len = points[i].distance(points[i + 1])
+
+            # 获取源设备的尺寸 (需要确保 path 对象里绑定了 source)
+            # 如果 path 没有 source 属性，为了防止报错，默认不跳过
+            if hasattr(path, 'source') and path.source:
+                src_w = path.source.width
+                src_h = path.source.height
+
+                # 条件：小于任意一个 (Width 或 Height) 都直接跳过
+                if seg_len < src_w or seg_len < src_h:
+                    # print(f"Segment {i} too short ({seg_len:.1f}), skipping.")
+                    continue
+            # ---------------------------
+
+            current_anchor = points[i].lerp(points[i + 1], 0.5)
+
+            # 内层循环：遍历 4 个方向
+            for dx, dy in directions_to_try:
+                candidate = generate_geometry(current_anchor, dx, dy)
+
+                # 碰撞检测
+                if not self._is_annotation_colliding(candidate['segments'], candidate['text_box'], path_index):
+                    best_geometry = candidate
+                    found_valid = True
+                    # print(f"Path {path_index}: Annotation placed at segment {i}, dir({dx},{dy})")
+                    break
+
+                    # --- 3. 兜底策略 ---
+        # 如果遍历了所有线段的所有方向都碰撞，强制使用 第一段 + 首选方向
+        if best_geometry is None:
+            # print(f"Path {path_index}: Force placing at segment 0 (All collided)")
+            first_anchor = points[0].lerp(points[1], 0.5)
+            best_geometry = generate_geometry(first_anchor, directions_to_try[0][0], directions_to_try[0][1])
+
+        # --- 4. 绘制图形 ---
+
+        p_tick_start = best_geometry['p_tick_start']
+        p_tick_end = best_geometry['p_tick_end']
+        p_anchor = best_geometry['p_anchor']
+        p_elbow = best_geometry['p_elbow']
+        p_shelf_end = best_geometry['p_shelf_end']
+        final_dir_x = best_geometry['dir_x']
+
+        # 画短斜线
+        self.msp.add_lwpolyline(
+            [p_tick_start, p_tick_end],
+            dxfattribs={'color': path.color, 'const_width': self.const_width},
+        )
+
+        # 画引出线和托盘线
+        self.msp.add_lwpolyline(
+            [p_anchor, p_elbow, p_shelf_end],
+            dxfattribs={'color': path.color, 'const_width': self.const_width},
+        )
+
+        # 画文字
+        # 位置：始终位于拐点上方一点
+        text_pos = p_elbow + Vec2(0, 0.5)
+
+        # 对齐：如果引线向右(dir_x=1)，文字左对齐；向左(dir_x=-1)，文字右对齐
+        align_mode = TextEntityAlignment.BOTTOM_LEFT if final_dir_x == 1 else TextEntityAlignment.BOTTOM_RIGHT
+
+        self.msp.add_text(
+            text_content,
+            dxfattribs={
+                'height': text_height,
+                'color': path.color,
+                'style': 'DimStyle',
+                'width': 0.75
+            }
+        ).set_placement(
+            text_pos,
+            align=align_mode
+        )
+
+    def _is_annotation_colliding(self, anno_segments: List[Tuple[Vec2, Vec2]],
+                                 text_box: List[Vec2],
+                                 current_path_index: int) -> bool:
+        """
+        检测标注几何体是否与现有的其他路径冲突
+
+        Parameters:
+        - anno_segments: 标注本身的线段列表 [(start, end), ...]
+        - text_box: 文字包围盒的4个角点 [bl, br, tr, tl]
+        - current_path_index: 当前正在标注的路径索引 (用于排除自身)
+        """
+
+        # 将文字包围盒转换为4条线段
+        text_segments = []
+        for i in range(len(text_box)):
+            text_segments.append((text_box[i], text_box[(i + 1) % 4]))
+
+        all_check_segments = anno_segments + text_segments
+
+        # 遍历所有已存在的路径
+        for idx, path_obj in enumerate(self.paths):
+            # 1. 排除自己 (因为 Tick 必然会穿过自己，不能算碰撞)
+            if idx == current_path_index:
+                continue
+
+            # 2. 遍历该路径的所有线段
+            # 优化：实际项目中应先判断 Path 的 BoundingBox 是否与标注重叠，这里简化直接暴力查
+            path_points = path_obj.points
+            for i in range(len(path_points) - 1):
+                p_start = path_points[i]
+                p_end = path_points[i + 1]
+
+                # 3. 检查是否与标注的任意部分相交
+                for seg_start, seg_end in all_check_segments:
+                    if segments_intersect(seg_start, seg_end, p_start, p_end):
+                        # 发现碰撞！
+                        # print(f"Collision detected between Annotation and Path #{idx}")
+                        return True
+
+        return False
