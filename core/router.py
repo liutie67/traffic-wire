@@ -59,6 +59,7 @@ class RouteEngine:
         self._intersections = {}  # 缓存交点信息
         self.groups = defaultdict(lambda: defaultdict(list))
         self.y_nocross = 10385
+        self.cell_size = 0.5
 
     def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
@@ -103,9 +104,32 @@ class RouteEngine:
             # 1.3 放入对应分组
             self.groups[nearest_target.handle][request.direction].append(request)
 
-    def execute_routing(self):
+    def execute_routing(self, router_type='grid'):
         # --- 步骤 2 & 3: 排序与分配端口，并生成路径 ---
-        self._generate_distributed_paths(self.groups)
+        if router_type == 'world':
+            self._generate_distributed_paths(self.groups)
+        elif router_type == 'grid':
+            grid_router = GridRouter(cell_size=self.cell_size)
+            for target_handle, dir_map in self.groups.items():
+                # print(target_handle)
+                # print(dir_map)
+                for direction, requests in dir_map.items():
+                    for request in requests:
+                        # print(request.source, request.target, request.color, request.label, request.direction)
+                        # print(1)
+                        # 保存路径
+                        points = grid_router.find_path(request.source.center, request.target.center)
+                        self.paths.append(
+                            type(
+                                'PathStruct',
+                                (object,), {
+                                    'points': points,
+                                    'color': request.color,
+                                    'line_type_name': request.label
+                                }
+                            )
+                        )
+
 
     def _generate_distributed_paths(self, groups):
         """
@@ -150,11 +174,16 @@ class RouteEngine:
                     points = [p1, corner, p2]
 
                     # 保存路径
-                    self.paths.append(type('PathStruct', (object,), {
-                        'points': points,
-                        'color': req.color,
-                        'line_type_name': req.label
-                    }))
+                    self.paths.append(
+                        type(
+                            'PathStruct',
+                            (object,), {
+                                'points': points,
+                                'color': req.color,
+                                'line_type_name': req.label
+                            }
+                        )
+                    )
 
     def _calculate_port_points(self, node: 'EntityNode', direction: str, count: int) -> List[Vec2]:
         """
@@ -520,3 +549,83 @@ class RouteEngine:
             text_pos,
             align=TextEntityAlignment.BOTTOM_LEFT  # 左下角对齐拐点
         )
+
+
+import heapq
+
+class GridRouter:
+    def __init__(self, cell_size=2.5):
+        self.cell_size = cell_size
+        self.grid = {}  # 记录已占用的格子: (x, y) -> cost
+        self.paths = []
+
+    def world_to_grid(self, x, y):
+        return int(round(x / self.cell_size)), int(round(y / self.cell_size))
+
+    def grid_to_world(self, gx, gy):
+        return Vec2(gx * self.cell_size, gy * self.cell_size)
+
+    def mark_obstacle(self, min_x, min_y, max_x, max_y):
+        """将设备标记为不可通行"""
+        g_min_x, g_min_y = self.world_to_grid(min_x, min_y)
+        g_max_x, g_max_y = self.world_to_grid(max_x, max_y)
+        for x in range(g_min_x, g_max_x + 1):
+            for y in range(g_min_y, g_max_y + 1):
+                self.grid[(x, y)] = float('inf')  # 无穷大代价
+
+    def find_path(self, start_pos, end_pos):
+        start_node = self.world_to_grid(start_pos.x, start_pos.y)
+        end_node = self.world_to_grid(end_pos.x, end_pos.y)
+
+        # 优先队列: (总估价, 当前代价, 当前节点, 路径列表, 上一步方向)
+        queue = [(0, 0, start_node, [start_node], None)]
+        visited = {}  # 记录到达该点的最小代价
+
+        while queue:
+            est_total, current_cost, current, path, last_dir = heapq.heappop(queue)
+
+            if current == end_node:
+                # 找到路径，标记占用并返回
+                self._mark_path_occupied(path)
+                return [self.grid_to_world(n[0], n[1]) for n in path]
+
+            if current in visited and visited[current] <= current_cost:
+                continue
+            visited[current] = current_cost
+
+            # 探索 4 个方向
+            directions = [(0, 1), (0, -1), (1, 0), (-1, 0)]
+            for dx, dy in directions:
+                neighbor = (current[0] + dx, current[1] + dy)
+
+                # 基础移动代价
+                move_cost = 1
+
+                # 1. 障碍物检查
+                grid_cost = self.grid.get(neighbor, 0)
+                if grid_cost == float('inf'): continue  # 撞墙了
+
+                # 2. 交叉/重叠代价 (如果该格子已有线，代价极高)
+                move_cost += grid_cost
+
+                # 3. 转弯惩罚 (关键！让线变直)
+                current_dir = (dx, dy)
+                if last_dir is not None and current_dir != last_dir:
+                    move_cost += 20  # 拐弯代价
+
+                new_cost = current_cost + move_cost
+
+                # 4. 启发式函数 (曼哈顿距离)
+                heuristic = abs(end_node[0] - neighbor[0]) + abs(end_node[1] - neighbor[1])
+
+                heapq.heappush(queue, (new_cost + heuristic, new_cost, neighbor, path + [neighbor], current_dir))
+
+        return None  # 没找到路径
+
+    def _mark_path_occupied(self, path):
+        """将路径上的点标记为高代价，迫使下一条线绕路"""
+        for p in path:
+            if p not in self.grid:
+                self.grid[p] = 50  # 设置一个较高的代价，但不至于完全不可走(允许交叉)
+            else:
+                self.grid[p] += 50  # 叠加代价
