@@ -111,13 +111,13 @@ class RouteEngine:
         elif router_type == 'grid':
             grid_router = GridRouter(cell_size=self.cell_size)
             for target_handle, dir_map in self.groups.items():
-                # print(target_handle)
-                # print(dir_map)
                 for direction, requests in dir_map.items():
+                    if not requests: continue
+                    target_node = requests[0].target
+                    # --- 核心修改：调用新的分治排序逻辑 ---
+                    # 这将直接原地修改 requests 的顺序
+                    self._sort_group_requests(requests, target_node, direction)
                     for request in requests:
-                        # print(request.source, request.target, request.color, request.label, request.direction)
-                        # print(1)
-                        # 保存路径
                         points = grid_router.find_path(request.source.center, request.target.center)
                         self.paths.append(
                             type(
@@ -574,6 +574,7 @@ class GridRouter:
                 self.grid[(x, y)] = float('inf')  # 无穷大代价
 
     def find_path(self, start_pos, end_pos):
+        print("Finding path for : {} to {}".format(start_pos, end_pos))
         start_node = self.world_to_grid(start_pos.x, start_pos.y)
         end_node = self.world_to_grid(end_pos.x, end_pos.y)
 
