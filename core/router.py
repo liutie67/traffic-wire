@@ -32,7 +32,13 @@ class ConnectionRequest:
         if self.source.center.y - self.source.height/2 < self.target.center.y < self.source.center.y + self.source.height/2:
             return Direction.RIGHT if dx > 0 else Direction.LEFT
         else:
-            return Direction.TOP if dy > 0 else Direction.BOTTOM
+            if self.target.type == '车通':
+                if abs(dx) < abs(dy):
+                    return Direction.TOP if dy > 0 else Direction.BOTTOM
+                else:
+                    return Direction.LEFT if dx < 0 else Direction.RIGHT
+            else:
+                return Direction.TOP if dy > 0 else Direction.BOTTOM
 
 
 
