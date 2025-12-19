@@ -475,7 +475,7 @@ class RouteEngine:
 
         # 1. 计算文字内容
         total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
-        text_content = f"{path.line_type_name}: {total_len:.0f}mm"
+        text_content = f"{path.line_type_name}  {total_len+30:.1f}米"
 
         # 2. 确定锚点 (P_anchor): 比较前两段，选较长一段的中点
         # 先默认取第一段中点
