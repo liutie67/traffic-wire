@@ -260,7 +260,8 @@ class RouteEngine:
         for idx in jumps:
             jumps[idx].sort()
 
-        return jumps
+        # return jumps
+        return {}
 
     def _sort_group_requests(self, requests: List[ConnectionRequest], target_node: 'EntityNode', direction: str):
         """
@@ -290,19 +291,24 @@ class RouteEngine:
             # 2. 排序逻辑：
             # 目标是让线序呈 "U" 型或 "n" 型分布，避免交叉。
 
+            # 定义一个计算曼哈顿距离的辅助 lambda
+            # r.target 通常是这组请求共同的目标
+            dist_key = lambda r: abs(r.source.center.x - r.target.center.x) + \
+                                 abs(r.source.center.y - r.target.center.y)
+
             # --- 下方组 (Low Y) ---
-            # 逻辑：Y 越接近 Target (越大)，排在越前面 (对应端口的下方边缘)
-            # 即：按 Y 从大到小排 (Close -> Far)
-            group_low_y.sort(key=lambda r: r.source.center.y, reverse=True)
+            # 逻辑：距离 Target 越近 (Distance 越小)，排在越前面
+            # 排序：按距离从小到大 (Ascending: Small -> Large)
+            # 效果：最靠近目标的源，连到端口序列的最开始（通常是靠近底部边缘的位置）
+            group_low_y.sort(key=dist_key, reverse=False)
 
             # --- 上方组 (High Y) ---
-            # 逻辑：Y 越接近 Target (越小)，排在越后面 (对应端口的上方边缘)
-            # 即：按 Y 从大到小排 (Close -> Far) -> 实际上这里为了衔接，
-            # 我们希望顺序是：[下方最接近] -> [下方远] ... [上方远] -> [上方最接近] ?
-            # 按照你的描述："右侧组内(即这里的高值组)...接近的排后面"
-            # 所以：按 Y 从小到大排 (Close -> Far)
-            # 这样 list 的尾部就是 Y 最小 (最接近 Target) 的元素
-            group_high_y.sort(key=lambda r: r.source.center.y, reverse=False)  # 小 -> 大
+            # 逻辑：距离 Target 越近 (Distance 越小)，排在越后面
+            # 排序：按距离从大到小 (Descending: Large -> Small)
+            # 效果：距离远的排前面，距离近的(最小的)排在 List 的末尾
+            # 这样衔接时：[下方近...下方远] + [上方远...上方近]
+            # 形成了 "中间疏、两头密" 或者 "两头包抄中间" 的结构
+            group_high_y.sort(key=dist_key, reverse=True)
 
             # *修正逻辑确认*：
             # 假设端口从下到上排列 (y小 -> y大)：
