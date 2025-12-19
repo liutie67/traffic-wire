@@ -83,7 +83,7 @@ class RouteEngine:
         self._intersections = {}  # 缓存交点信息
         self.groups = defaultdict(lambda: defaultdict(list))
         self.y_nocross = 10385
-        self.const_width = 0.24
+        self.const_width = 0.15
 
     def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
@@ -597,8 +597,10 @@ class RouteEngine:
         ]
 
         # 计算文字内容
-        total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
-        text_content = f"{path.line_type_name}  {total_len + 30:.1f}米"
+        total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1)) + 30
+        if path.source.label == '交换机':
+            total_len = 5
+        text_content = f"{path.line_type_name}  {total_len:.1f}米"
 
         # 定义几何尺寸 (单位: mm)
         tick_size = 0.75
