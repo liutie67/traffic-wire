@@ -79,7 +79,7 @@ class ConnectionManager:
             p_t = self.analyzer.find_boxed_texts(target_text)
             plc_texts.extend(p_t)
         for target_block in self.target_blocks:
-            p_b = self.analyzer.find_blocks_by_name(target_block, type='车通')
+            p_b = self.analyzer.find_blocks_by_name(target_block)
             plc_blocks.extend(p_b)
         plc = plc_blocks + plc_texts
 

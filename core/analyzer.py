@@ -92,6 +92,8 @@ class DXFAnalyzer:
             w = max_p.x - min_p.x
             h = max_p.y - min_p.y
 
+            if self.y_middle_bottom < center.y < self.y_middle_top:
+                type = '车通'
             nodes.append(EntityNode(
                 handle=insert.dxf.handle,
                 center=center,
@@ -174,6 +176,8 @@ class DXFAnalyzer:
                 # if best_match['area'] > 500000:  # 根据实际图纸单位调整
                 #     continue
 
+                if self.y_middle_bottom < best_match['center'].y < self.y_middle_top:
+                    type = '车通'
                 nodes.append(EntityNode(
                     handle=p_entity.dxf.handle,
                     center=best_match['center'],
