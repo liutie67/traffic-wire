@@ -2,6 +2,8 @@ import ezdxf
 from ezdxf import bbox
 from ezdxf.math import Vec2, is_point_in_polygon_2d
 from typing import List
+import math
+import numpy as np
 
 from core.data_structure import EntityNode
 
@@ -54,6 +56,11 @@ class DXFAnalyzer:
         """
         self.doc = doc
         self.msp = doc.modelspace()
+        wallExtractor = TunnelWallExtractor(self.doc, layer_name='隧道')
+        walls = wallExtractor.extract_inner_walls()
+        self.y_middle_bottom = walls[0]
+        self.y_middle_top = walls[1]
+        # print(self.y_middle_top, self.y_middle_bottom)
 
     def find_blocks_by_name(self, name: str, type='') -> List[EntityNode]:
         """
@@ -240,5 +247,125 @@ class DXFAnalyzer:
 
         return count
 
+
+class TunnelWallExtractor:
+    def __init__(self, ezdxf_doc, layer_name="隧道"):
+        self.doc = ezdxf_doc
+        self.msp = self.doc.modelspace()
+        self.layer_name = layer_name
+
+    def _is_horizontal(self, start, end, angle_tolerance_deg=20):
+        """判断线段是否大致水平"""
+        dx = end.x - start.x
+        dy = end.y - start.y
+        if abs(dx) < 1e-3: return False  # 垂直线
+        angle = math.degrees(math.atan(abs(dy / dx)))
+        return angle < angle_tolerance_deg
+
+    def _get_segments(self):
+        """提取所有合格的线段数据"""
+        lines = []
+        # 查询图层内的所有直线和多段线
+        entities = self.msp.query(f'*[layer=="{self.layer_name}"]')
+
+        for e in entities:
+            # 1. 处理 LINE
+            if e.dxftype() == 'LINE':
+                s, e_pt = e.dxf.start, e.dxf.end
+                if self._is_horizontal(s, e_pt):
+                    lines.append({'y': (s.y + e_pt.y) / 2, 'len': s.distance(e_pt)})
+
+            # 2. 处理 LWPOLYLINE (炸开成线段)
+            elif e.dxftype() == 'LWPOLYLINE':
+                points = e.get_points(format='xy')
+                for i in range(len(points) - 1):
+                    p1 = ezdxf.math.Vec2(points[i])
+                    p2 = ezdxf.math.Vec2(points[i + 1])
+                    # 忽略凸度(圆弧)，近似为直线处理，或者只取长直线段
+                    dist = p1.distance(p2)
+                    # 过滤掉极短的线段（可能是倒角或噪声）
+                    if dist > 0.5 and self._is_horizontal(p1, p2):
+                        lines.append({'y': (p1.y + p2.y) / 2, 'len': dist})
+        return lines
+
+    def extract_inner_walls(self, bin_size=1.0):
+        """
+        提取内侧墙壁 Y 坐标
+        :param bin_size: 统计桶的大小（单位：图纸单位），建议设为墙体厚度的一半
+        """
+        segments = self._get_segments()
+        if not segments:
+            print("未找到有效线段")
+            return None
+
+        # --- 核心算法：加权直方图统计 ---
+        # 我们不只统计数量，而是统计"线段总长度"，这样更稳健
+        # 停车带虽然也是线，但总长度远小于主隧道壁
+
+        y_values = [s['y'] for s in segments]
+        weights = [s['len'] for s in segments]
+
+        # 1. 创建直方图
+        min_y, max_y = min(y_values), max(y_values)
+        # 生成区间
+        bins = np.arange(min_y, max_y + bin_size, bin_size)
+        hist, bin_edges = np.histogram(y_values, bins=bins, weights=weights)
+
+        # 2. 找出明显的峰值 (假设有4个主墙面)
+        # 简单的阈值过滤，或者取 Top 4
+        # 这里我们使用一个简单的峰值合并逻辑
+
+        peaks = []
+        # 设定一个阈值，比如最大峰值的 20%
+        threshold = np.max(hist) * 0.2
+
+        for i in range(len(hist)):
+            if hist[i] > threshold:
+                center_y = (bin_edges[i] + bin_edges[i + 1]) / 2
+                peaks.append({'y': center_y, 'weight': hist[i]})
+
+        # 3. 合并相邻的峰值 (解决一条粗线跨两个bin的问题)
+        merged_peaks = []
+        sorted_peaks = sorted(peaks, key=lambda x: x['y'])
+
+        if not sorted_peaks:
+            return None
+
+        current_group = [sorted_peaks[0]]
+
+        # 聚类距离：如果两个峰值相距很近（例如小于 2.0），认为是同一面墙
+        cluster_tol = 2.0
+
+        for i in range(1, len(sorted_peaks)):
+            if sorted_peaks[i]['y'] - current_group[-1]['y'] < cluster_tol:
+                current_group.append(sorted_peaks[i])
+            else:
+                # 结算上一组，取加权平均 Y
+                total_w = sum(p['weight'] for p in current_group)
+                avg_y = sum(p['y'] * p['weight'] for p in current_group) / total_w
+                merged_peaks.append(avg_y)
+                current_group = [sorted_peaks[i]]
+
+        # 结算最后一组
+        total_w = sum(p['weight'] for p in current_group)
+        avg_y = sum(p['y'] * p['weight'] for p in current_group) / total_w
+        merged_peaks.append(avg_y)
+
+        print(f"检测到的主要 Y 轴线层级: {merged_peaks}")
+
+        # 4. 语义选择：取中间两个
+        if len(merged_peaks) >= 4:
+            # 排序
+            merged_peaks.sort()
+            # 假设结构是 [左外, 左内, 右内, 右外]
+            # 取中间两个
+            inner_walls = [merged_peaks[1], merged_peaks[2]]
+            return inner_walls
+        elif len(merged_peaks) == 2:
+            # 可能只画了两个单线洞，或者只识别出了内侧
+            return merged_peaks
+        else:
+            print("警告：未能清晰识别出 4 条主线，请检查 bin_size 或图纸清理情况")
+            return merged_peaks
 
 
