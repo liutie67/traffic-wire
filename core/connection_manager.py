@@ -38,7 +38,8 @@ class ConnectionManager:
 
         self.doc = ezdxf.readfile(dxf_path)
         self.analyzer = DXFAnalyzer(self.doc)
-        self.router = RouteEngine(self.doc.modelspace(), jump_radius=1.5)  # 设置跳线弧半径
+        y_nocross = (self.analyzer.y_middle_top + self.analyzer.y_middle_bottom)/2
+        self.router = RouteEngine(self.doc.modelspace(), y_nocross=y_nocross, jump_radius=1.5)  # 设置跳线弧半径
         self.visualizer = DXFVisualizer(self.doc, self.router)
 
         self.source_texts = source_texts

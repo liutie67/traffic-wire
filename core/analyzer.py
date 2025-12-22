@@ -62,7 +62,7 @@ class DXFAnalyzer:
         self.y_middle_top = walls[1]
         # print(self.y_middle_top, self.y_middle_bottom)
 
-    def find_blocks_by_name(self, name: str, type='') -> List[EntityNode]:
+    def find_blocks_by_name(self, name: str, type='undef') -> List[EntityNode]:
         """
         查找所有指定名称的块参照，并转换为 EntityNode。
 
@@ -93,7 +93,9 @@ class DXFAnalyzer:
             h = max_p.y - min_p.y
 
             if self.y_middle_bottom < center.y < self.y_middle_top:
-                type = '车通'
+                type = 'inner'
+            else:
+                type = 'undef'
             nodes.append(EntityNode(
                 handle=insert.dxf.handle,
                 center=center,
@@ -105,7 +107,7 @@ class DXFAnalyzer:
             ))
         return nodes
 
-    def find_boxed_texts(self, text_content: str, type='') -> List[EntityNode]:
+    def find_boxed_texts(self, text_content: str, type='undef') -> List[EntityNode]:
         """
         查找内容匹配且被闭合多段线框住的文字。
 
@@ -177,7 +179,9 @@ class DXFAnalyzer:
                 #     continue
 
                 if self.y_middle_bottom < best_match['center'].y < self.y_middle_top:
-                    type = '车通'
+                    type = 'inner'
+                else:
+                    type = 'undef'
                 nodes.append(EntityNode(
                     handle=p_entity.dxf.handle,
                     center=best_match['center'],

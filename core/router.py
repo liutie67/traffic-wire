@@ -47,10 +47,10 @@ class ConnectionRequest:
         dx = self.source.center.x - self.target.center.x
         dy = self.source.center.y - self.target.center.y
         # 简单的四象限判断：如果不重叠，看哪个轴距离更远
-        if self.source.center.y - self.source.height/2 < self.target.center.y < self.source.center.y + self.source.height/2:
+        if self.target.center.y - self.target.height/2 < self.source.center.y < self.target.center.y + self.target.height/2:
             return Direction.RIGHT if dx > 0 else Direction.LEFT
         else:
-            if self.target.type == '车通':
+            if self.target.type == 'inner':
                 if abs(dx) < abs(dy):
                     return Direction.TOP if dy > 0 else Direction.BOTTOM
                 else:
@@ -70,7 +70,7 @@ class RouteEngine:
     """
     负责计算连线路径、处理交叉回避逻辑。
     """
-    def __init__(self, msp, jump_radius=2.5):
+    def __init__(self, msp, y_nocross, jump_radius=2.5):
         """
         Parameters
         ----------
@@ -82,7 +82,7 @@ class RouteEngine:
         self.paths = []  # 存储最终计算好可以直接画的路径对象
         self._intersections = {}  # 缓存交点信息
         self.groups = defaultdict(lambda: defaultdict(list))
-        self.y_nocross = 10385
+        self.y_nocross = y_nocross
         self.const_width = 0.15
         self.jumped = False
 
@@ -104,7 +104,7 @@ class RouteEngine:
             # 逻辑：(src.y - line) * (target.y - line) >= 0 意味着两者都在线上方或都在线下方
             valid_targets = [
                 t for t in targets
-                if ((src.center.y - self.y_nocross) * (t.center.y - self.y_nocross) >= 0) or (t.type == '车通') or (t.label == '交换机')  # not elegant condition.
+                if ((src.center.y - self.y_nocross) * (t.center.y - self.y_nocross) >= 0) or (t.type == 'inner')  # not elegant condition.
             ]
 
             # 2. 决定在哪个池子里找最近
