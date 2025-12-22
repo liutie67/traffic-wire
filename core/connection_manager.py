@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+
 import ezdxf
 from ezdxf.math import Vec2
 
@@ -137,5 +139,8 @@ class ConnectionManager:
         self.router.draw_all()
 
         print(f"3. 保存文件至: {output_path}")
+        path = Path(output_path)
+        path = path.parent
+        path.mkdir(parents=True, exist_ok=True)
         self.doc.saveas(output_path)
         print("完成！")
