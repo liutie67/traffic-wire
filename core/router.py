@@ -84,6 +84,7 @@ class RouteEngine:
         self.groups = defaultdict(lambda: defaultdict(list))
         self.y_nocross = 10385
         self.const_width = 0.15
+        self.jumped = False
 
     def add_routing_task(self, sources: List['EntityNode'], targets: List['EntityNode'], color: int, label: str):
         """
@@ -280,8 +281,7 @@ class RouteEngine:
         for idx in jumps:
             jumps[idx].sort()
 
-        # return jumps
-        return {}
+        return jumps
 
     def _sort_group_requests(self, requests: List[ConnectionRequest], target_node: 'EntityNode', direction: str):
         """
@@ -384,7 +384,10 @@ class RouteEngine:
         (基本保留了你原来的逻辑，针对数据结构做了微调)
         """
         # 1. 获取所有需要跳跃的信息
-        jumps_map = self._detect_intersections()
+        if self.jumped:
+            jumps_map = self._detect_intersections()
+        else:
+            jumps_map = {}
 
         for i, path in enumerate(self.paths):
             points = path.points
