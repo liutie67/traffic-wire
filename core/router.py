@@ -479,94 +479,6 @@ class RouteEngine:
             # --- 修改后：调用单独的标注函数 ---
             self._add_annotation(path, points, path_index=i)
 
-    def _add_annotation_legacy(self, path, points: List[Vec2]):
-        """
-        绘制引线标注 (斜线切断样式) - 智能方向版：
-        根据连线走向自动判断引线是向左还是向右引出，避免遮挡。
-        """
-        if not points or len(points) < 2:
-            return
-
-        # --- 新增逻辑：判断连线整体走向 ---
-        # 如果终点在起点的右侧 (x变大)，说明是往右走，引线改为向左引出 (-1)
-        # 如果终点在起点的左侧 (x变小)，说明是往左走，引线保持向右引出 (1)
-        is_flowing_right = points[-1].x > points[0].x
-        dir_sign = -1 if is_flowing_right else 1
-
-        # 1. 计算文字内容
-        total_len = sum(points[k].distance(points[k + 1]) for k in range(len(points) - 1))
-        text_content = f"{path.line_type_name}  {total_len+30:.1f}米"
-
-        # 2. 确定锚点 (P_anchor): 比较前两段，选较长一段的中点
-        # 先默认取第一段中点
-        p_anchor = points[0].lerp(points[1], 0.5)
-
-        # 如果存在第二段 (即至少有3个点)，比较长度
-        if len(points) > 2:
-            len_1 = points[0].distance(points[1])
-            len_2 = points[1].distance(points[2])
-
-            # 如果第二段比第一段长，改用第二段中点
-            if len_2 > len_1:
-                p_anchor = points[1].lerp(points[2], 0.5)
-
-        # 3. 定义几何参数 (单位: mm)
-        tick_size = 0.75
-        leader_len = 3
-        text_height = 2.0
-        text_width_approx = len(text_content) * text_height * 0.8
-        shelf_len = text_width_approx * 0.7
-
-        # 4. 计算关键坐标点
-
-        # A. 短斜线 (Tick): 保持不变 (左上到右下)
-        tick_vec = Vec2(tick_size*dir_sign, -tick_size)
-        p_tick_start = p_anchor - tick_vec
-        p_tick_end = p_anchor + tick_vec
-
-        # B. 引出线 (Leader): 根据 dir_sign 翻转 X 轴方向
-        # 原来是 (3, 3)，现在可能是 (-3, 3)
-        leader_vec = Vec2(leader_len * dir_sign, leader_len)
-        p_elbow = p_anchor + leader_vec  # 拐点
-
-        # C. 托盘线 (Shelf): 根据 dir_sign 翻转延伸方向
-        # 原来是向右延伸，现在可能向左延伸
-        p_shelf_end = p_elbow + Vec2(shelf_len * dir_sign, 0)
-
-        # 5. 绘制图形
-
-        # 第一步：画短斜线
-        self.msp.add_lwpolyline(
-            [p_tick_start, p_tick_end],
-            dxfattribs={'color': path.color, 'const_width': self.const_width},
-        )
-
-        # 第二步：画引出线和托盘线
-        self.msp.add_lwpolyline(
-            [p_anchor, p_elbow, p_shelf_end],
-            dxfattribs={'color': path.color, 'const_width': self.const_width},
-        )
-
-        # 6. 绘制文字 (关键修改：对齐方式)
-        text_pos = p_elbow + Vec2(0, 0.5)  # 稍微向上偏移
-
-        # 如果引线向右 (dir=1)，文字起点在拐点，设为左对齐 (BOTTOM_LEFT)
-        # 如果引线向左 (dir=-1)，文字终点在拐点，设为右对齐 (BOTTOM_RIGHT)
-        align_mode = TextEntityAlignment.BOTTOM_RIGHT if is_flowing_right else TextEntityAlignment.BOTTOM_LEFT
-
-        self.msp.add_text(
-            text_content,
-            dxfattribs={
-                'height': text_height,
-                'color': path.color,
-                'style': 'DimStyle',
-                'width': 0.75
-            }
-        ).set_placement(
-            text_pos,
-            align=align_mode
-        )
-
     def _add_annotation(self, path, points: List[Vec2], path_index: int = -1):
         """
         绘制引线标注 (全向智能避让版)：
@@ -604,8 +516,8 @@ class RouteEngine:
 
         # 定义几何尺寸 (单位: mm)
         tick_size = 0.75
-        leader_len = 3
-        text_height = 2.0
+        leader_len = 4
+        text_height = 2
         text_width_approx = len(text_content) * text_height * 0.8
         shelf_len = text_width_approx * 0.7
 
@@ -727,7 +639,7 @@ class RouteEngine:
 
         # 画文字
         # 位置：始终位于拐点上方一点
-        text_pos = p_elbow + Vec2(0, 0.5)
+        text_pos = p_elbow + Vec2(0, 0.2)
 
         # 对齐：如果引线向右(dir_x=1)，文字左对齐；向左(dir_x=-1)，文字右对齐
         align_mode = TextEntityAlignment.BOTTOM_LEFT if final_dir_x == 1 else TextEntityAlignment.BOTTOM_RIGHT
