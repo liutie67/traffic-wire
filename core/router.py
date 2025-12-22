@@ -103,7 +103,7 @@ class RouteEngine:
             # 逻辑：(src.y - line) * (target.y - line) >= 0 意味着两者都在线上方或都在线下方
             valid_targets = [
                 t for t in targets
-                if ((src.center.y - self.y_nocross) * (t.center.y - self.y_nocross) >= 0) or (t.type == '车通')
+                if ((src.center.y - self.y_nocross) * (t.center.y - self.y_nocross) >= 0) or (t.type == '车通') or (t.label == '交换机')  # not elegant condition.
             ]
 
             # 2. 决定在哪个池子里找最近

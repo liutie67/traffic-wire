@@ -24,7 +24,13 @@ class ConnectionManager:
                  target_blocks: list,
                  blocks_to_delete: list=[],
                  layers_to_delete: list=[],
-                 wire_types: dict={},):
+                 wire_types: dict={},
+                 source_texts2: list=[],
+                 source_blocks2: list=[],
+                 target_texts2: list=[],
+                 target_blocks2: list=[],
+                 wire_types2: dict={},
+                 ):
         if not os.path.exists(dxf_path):
             raise FileNotFoundError(f"File {dxf_path} not found.")
 
@@ -37,9 +43,17 @@ class ConnectionManager:
         self.source_blocks = source_blocks
         self.target_texts = target_texts
         self.target_blocks = target_blocks
+        self.wire_types = wire_types
+
         self.blocks_to_delete = blocks_to_delete
         self.layers_to_delete = layers_to_delete
-        self.wire_types = wire_types
+
+        self.source_texts2 = source_texts2
+        self.source_blocks2 = source_blocks2
+        self.target_texts2 = target_texts2
+        self.target_blocks2 = target_blocks2
+        self.wire_types2 = wire_types2
+
 
     def run(self, output_path: str):
         for block in self.blocks_to_delete:
@@ -56,7 +70,7 @@ class ConnectionManager:
         # === 用户自定义配置区域 (The "Slowly Perfect" part) ===
         # 在这里修改你需要查找的源对象和目标对象
 
-        # 示例 A: 找到所有 PLC
+        # 找到所有 targets1
         plc_blocks = []
         plc_texts = []
         for target_text in self.target_texts:
@@ -67,24 +81,56 @@ class ConnectionManager:
             plc_blocks.extend(p_b)
         plc = plc_blocks + plc_texts
 
-        color_num = 1
-        for source_block in self.source_blocks:
-            self.router.add_routing_task(
-                sources=self.analyzer.find_blocks_by_name(source_block),
-                targets=plc,
-                color=color_num,  # Red
-                label=self.wire_types[source_block] if source_block in self.wire_types.keys() else source_block
-            )
-            color_num += 1
+        # 找到所有 targets2
+        targets2 = []
+        for target_text2 in self.target_texts2:
+            target_t = self.analyzer.find_boxed_texts(target_text2)
+            targets2.extend(target_t)
+        for target_block2 in self.target_blocks2:
+            target_b = self.analyzer.find_blocks_by_name(target_block2)
+            targets2.extend(target_b)
 
-        for source_text in self.source_texts:
+        # 连接 sources1 到 targets 1
+        for source_block in self.source_blocks:
+            source_block_name = source_block
+            source_block_color = self.wire_types[source_block_name][1] if self.wire_types[source_block_name][1] else 8
             self.router.add_routing_task(
-                sources=self.analyzer.find_boxed_texts(source_text),
+                sources=self.analyzer.find_blocks_by_name(source_block_name),
                 targets=plc,
-                color=color_num,  # Red
-                label=self.wire_types[source_text] if source_text in self.wire_types.keys() else source_text
+                color=source_block_color,  # Red
+                label=self.wire_types[source_block_name][0] if source_block_name in self.wire_types.keys() else source_block_name
             )
-            color_num += 1
+        for source_text in self.source_texts:
+            source_text_name = source_text
+            source_text_color = self.wire_types[source_text_name][1] if self.wire_types[source_text_name][1] else 8
+            self.router.add_routing_task(
+                sources=self.analyzer.find_boxed_texts(source_text_name),
+                targets=plc,
+                color=source_text_color,  # Red
+                label=self.wire_types[source_text_name][0] if source_text_name in self.wire_types.keys() else source_text_name
+            )
+
+        # 连接 sources2 到 targets 2
+        for source_block2 in self.source_blocks2:
+            source_block2_name = source_block2
+            source_block2_color = self.wire_types2[source_block2_name][1] if self.wire_types2[source_block2_name][1] else 8
+            self.router.add_routing_task(
+                sources=self.analyzer.find_blocks_by_name(source_block2_name),
+                targets=targets2,
+                color=source_block2_color,  # Red
+                label=self.wire_types2[
+                    source_block2_name][0] if source_block2_name in self.wire_types2.keys() else source_block2_name
+            )
+        for source_text2 in self.source_texts2:
+            source_text2_name = source_text2
+            source_text2_color = self.wire_types2[source_text2_name][1] if self.wire_types2[source_text2_name][1] else 8
+            self.router.add_routing_task(
+                sources=self.analyzer.find_boxed_texts(source_text2_name),
+                targets=targets2,
+                color=source_text2_color,  # Red
+                label=self.wire_types2[
+                    source_text2_name][0] if source_text2_name in self.wire_types2.keys() else source_text2_name
+            )
 
         print("2. 正在绘制连线和处理交叉...")
         self.router.execute_routing()
